@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""
+vn-input: Nhập tiếng Việt qua editor, normalize NFC, output ra stdout hoặc clipboard.
+
+Usage:
+  vn-input            → mở editor, in kết quả ra stdout
+  vn-input --clip     → mở editor, copy kết quả vào clipboard
+  vn-input --clip -p "Prompt text"  → mở editor với prompt, copy clipboard
+  echo "text" | vn-input --normalize  → normalize stdin → stdout
+  vn-input --normalize --clip  → normalize stdin → clipboard
+"""
+
+import sys
+import os
+import tempfile
+import subprocess
+import unicodedata
+import argparse
+
+
+def get_editor() -> str:
+    for var in ("VISUAL", "EDITOR"):
+        editor = os.environ.get(var)
+        if editor and editor not in ("claude", "nano-pdf"):
+            return editor
+    for candidate in ("nano", "vim", "vi"):
+        if subprocess.run(["which", candidate], capture_output=True).returncode == 0:
+            return candidate
+    return "nano"
+
+
+def open_editor(prompt: str = "") -> str:
+    editor = get_editor()
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".txt", prefix="vn_input_",
+        encoding="utf-8", delete=False
+    ) as f:
+        if prompt:
+            f.write(f"# {prompt}\n# (Xóa các dòng bắt đầu bằng # này trước khi lưu)\n\n")
+        tmpfile = f.name
+
+    try:
+        subprocess.run([editor, tmpfile], check=True)
+        with open(tmpfile, encoding="utf-8") as f:
+            content = f.read()
+        lines = [ln for ln in content.splitlines() if not ln.startswith("#")]
+        return "\n".join(lines).strip()
+    finally:
+        os.unlink(tmpfile)
+
+
+def normalize(text: str) -> str:
+    return unicodedata.normalize("NFC", text)
+
+
+def copy_clipboard(text: str) -> bool:
+    # macOS
+    if sys.platform == "darwin":
+        result = subprocess.run(["pbcopy"], input=text.encode("utf-8"))
+        return result.returncode == 0
+    # Linux (xclip hoặc xsel)
+    for cmd in (["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]):
+        if subprocess.run(["which", cmd[0]], capture_output=True).returncode == 0:
+            result = subprocess.run(cmd, input=text.encode("utf-8"))
+            return result.returncode == 0
+    return False
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Vietnamese text input helper — normalize NFC + clipboard"
+    )
+    parser.add_argument("--clip", "-c", action="store_true",
+                        help="Copy result to clipboard")
+    parser.add_argument("--normalize", "-n", action="store_true",
+                        help="Read from stdin and normalize (no editor)")
+    parser.add_argument("--prompt", "-p", default="",
+                        help="Prompt text shown in editor header")
+    args = parser.parse_args()
+
+    if args.normalize:
+        raw = sys.stdin.read()
+    else:
+        raw = open_editor(args.prompt)
+
+    if not raw:
+        print("(Không có nội dung)", file=sys.stderr)
+        sys.exit(1)
+
+    result = normalize(raw)
+
+    if args.clip:
+        if copy_clipboard(result):
+            print("✓ Đã copy vào clipboard", file=sys.stderr)
+        else:
+            print("✗ Copy clipboard thất bại", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print(result)
+
+
+if __name__ == "__main__":
+    main()
